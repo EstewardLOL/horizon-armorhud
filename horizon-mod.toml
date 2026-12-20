@@ -1,0 +1,9 @@
+id = "armor_hud_plus"
+name = "Armor HUD + AppleSkin"
+version = "1.0.0"
+description = "uku's Armor HUD ported to Horizon Wasm with toggleable AppleSkin."
+authors = ["YourName"]
+license = "MIT"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
