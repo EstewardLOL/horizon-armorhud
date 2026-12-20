@@ -7,8 +7,8 @@ use std::sync::{
 
 use mod_api::{
     self, ClientHost, ClientTickPostEvent, ComponentId, DrawContext, EquipmentSlot,
-    GuiLayerPostEvent, GuiLayerPreEvent, GuiRenderPostEvent, Hooks, Host, ItemResource, ItemStack,
-    PlayerFood, Registrar, RegistrationContext, SettingSpec, Tag,
+    GuiLayerPostEvent, GuiLayerPreEvent, Hooks, Host, ItemResource, ItemStack, PlayerFood,
+    Registrar, RegistrationContext, SettingSpec, Tag,
 };
 use uku::{Anchor, ArmorHudConfig, Orientation, PlayerState, Side, Style, STEP, SIZE};
 
@@ -16,8 +16,8 @@ const ID: &str = "armor_hud_plus";
 
 // Vanilla HUD / hotbar constants
 const HOTBAR_SPRITE: [&str; 2] = ["hud/hotbar", "gui/sprites/hud/hotbar"];
-const SLOT_EDGE: u32 = 0xFF8B_8B8B;
-const SLOT_FILL: u32 = 0x9020_2020;
+const FRAME_BORDER: u32 = 0x99FF_FFFF;
+const SLOT_FILL: u32 = 0x7020_2020;
 const HOTBAR_HALF: f32 = 91.0;
 const FOOD_ABOVE_BOTTOM: f32 = 39.0;
 const ICON: f32 = 9.0;
@@ -29,6 +29,7 @@ const REGEN_EXHAUSTION: f32 = 6.0;
 struct FoodValues {
     nutrition: i32,
     saturation: f32,
+    can_always_eat: bool,
 }
 
 #[derive(Default)]
@@ -46,9 +47,9 @@ impl ModState {
         self.ticks.load(Ordering::Relaxed)
     }
 
-    fn update_food_hold(&self, holding_food: bool, now: u64) {
+    fn update_food_hold(&self, holding_edible: bool, now: u64) {
         let mut guard = self.food_hold_start.lock().unwrap_or_else(|e| e.into_inner());
-        if holding_food {
+        if holding_edible {
             if guard.is_none() {
                 *guard = Some(now);
             }
@@ -141,51 +142,170 @@ fn durability_color(frac: f64) -> u32 {
     }
 }
 
+/// Draws the slot box with 4 mathematically non-overlapping 1px border lines so
+/// left, right, top, and bottom are always identical with no clipped or missing edge.
 fn draw_slot_frames(draw: &mut dyn DrawContext, cfg: &ArmorHudConfig, x: f32, y: f32, slots: usize) {
+    let (w, h) = match cfg.orientation {
+        Orientation::Horizontal => (slots as f32 * STEP as f32 + 2.0, SIZE as f32),
+        Orientation::Vertical => (SIZE as f32, slots as f32 * STEP as f32 + 2.0),
+    };
+
     match cfg.style {
         Style::None => {}
         Style::Box => {
-            let (w, h) = match cfg.orientation {
-                Orientation::Horizontal => (slots as f32 * STEP as f32 + 2.0, SIZE as f32),
-                Orientation::Vertical => (SIZE as f32, slots as f32 * STEP as f32 + 2.0),
-            };
             draw.fill([x, y, w, h], SLOT_FILL);
         }
         Style::Hotbar => {
-            if cfg.orientation == Orientation::Horizontal {
-                let width = slots as f32 * STEP as f32 + 2.0;
-                let left = [0.0, 0.0, width - 1.0, SIZE as f32];
-                let border = [181.0, 0.0, 1.0, SIZE as f32];
+            // 1. Interior fill from the active resource pack's hotbar sprite (inset by 1px on all sides)
+            let inner_w = (w - 2.0).max(0.0);
+            let inner_h = (h - 2.0).max(0.0);
+            let mut drew_bg = false;
+            if inner_w > 0.0 && inner_h > 0.0 {
+                let src = match cfg.orientation {
+                    Orientation::Horizontal => [1.0, 1.0, inner_w.min(180.0), 20.0],
+                    Orientation::Vertical => [1.0, 1.0, 20.0, 20.0],
+                };
                 for name in HOTBAR_SPRITE {
-                    if draw.sprite(name, left, [x, y, width - 1.0, SIZE as f32], None) {
-                        draw.sprite(name, border, [x + width - 1.0, y, 1.0, SIZE as f32], None);
-                        draw.sprite(name, border, [x, y, 1.0, SIZE as f32], None);
-                        return;
+                    if draw.sprite(name, src, [x + 1.0, y + 1.0, inner_w, inner_h], None) {
+                        drew_bg = true;
+                        break;
                     }
                 }
-                draw.fill([x, y, width, SIZE as f32], SLOT_EDGE);
-                for i in 0..slots {
-                    let sx = x + 2.0 + i as f32 * STEP as f32;
-                    draw.fill([sx, y + 2.0, (STEP - 2) as f32, (SIZE - 4) as f32], SLOT_FILL);
-                }
+            }
+            if !drew_bg && inner_w > 0.0 && inner_h > 0.0 {
+                draw.fill([x + 1.0, y + 1.0, inner_w, inner_h], SLOT_FILL);
+            }
+
+            // 2. Crisp, even 4-sided 1px border (zero corner overlap, never clipped by sprite UVs)
+            draw.fill([x, y, w, 1.0], FRAME_BORDER);                   // top
+            draw.fill([x, y + h - 1.0, w, 1.0], FRAME_BORDER);         // bottom
+            draw.fill([x, y + 1.0, 1.0, inner_h], FRAME_BORDER);       // left
+            draw.fill([x + w - 1.0, y + 1.0, 1.0, inner_h], FRAME_BORDER); // right
+        }
+    }
+}
+
+fn draw_armor_hud(host: &dyn ClientHost, draw: &mut dyn DrawContext, state: &ModState) {
+    if !host.on(ID) {
+        return;
+    }
+    if !toggle(host, "armor_in_screens", true) && !host.playing() {
+        return;
+    }
+    let cfg = read_armor_cfg(host);
+    if !cfg.enabled {
+        return;
+    }
+    let Some(player) = host.local_player() else {
+        return;
+    };
+    let world: &dyn Host = host;
+    let Some(living) = host.living(player.entity()) else {
+        return;
+    };
+
+    let mut slot_list = Vec::with_capacity(6);
+    let armor_order = if cfg.reversed {
+        [EquipmentSlot::Head, EquipmentSlot::Chest, EquipmentSlot::Legs, EquipmentSlot::Feet]
+    } else {
+        [EquipmentSlot::Feet, EquipmentSlot::Legs, EquipmentSlot::Chest, EquipmentSlot::Head]
+    };
+    for slot in armor_order {
+        slot_list.push(living.equipment(world, slot));
+    }
+    if cfg.off_hand_durability {
+        let off = living.equipment(world, EquipmentSlot::OffHand);
+        if off.as_ref().is_some_and(|s| stack_max_damage(world, s).is_some()) {
+            slot_list.push(off);
+        }
+    }
+    if cfg.main_hand_durability {
+        let main = living.equipment(world, EquipmentSlot::MainHand);
+        if main.as_ref().is_some_and(|s| stack_max_damage(world, s).is_some()) {
+            slot_list.push(main);
+        }
+    }
+
+    let items: Vec<Option<ItemStack>> = if cfg.show_empty {
+        if slot_list.iter().any(|s| s.is_some()) {
+            slot_list
+        } else {
+            Vec::new()
+        }
+    } else {
+        slot_list.into_iter().filter(|s| s.is_some()).collect()
+    };
+
+    let offhand_empty = living.equipment(world, EquipmentSlot::OffHand).is_none();
+    let p_state = PlayerState { offhand_empty };
+
+    let size = draw.size();
+    let Some((rx, ry, _, _)) =
+        uku::get_widget_rect(&cfg, &p_state, items.len(), size[0] as i32, size[1] as i32)
+    else {
+        return;
+    };
+    let base_x = rx as f32;
+    let base_y = ry as f32;
+
+    draw_slot_frames(draw, &cfg, base_x, base_y, items.len());
+
+    let now_ticks = state.current_tick();
+    for (i, slot_opt) in items.iter().enumerate() {
+        let Some(stack) = slot_opt else {
+            continue;
+        };
+        let (sx, sy) = match cfg.orientation {
+            Orientation::Horizontal => (base_x + i as f32 * STEP as f32, base_y),
+            Orientation::Vertical => (base_x, base_y + i as f32 * STEP as f32),
+        };
+
+        let mut bob = 0.0_f32;
+        let mut warn = false;
+        let mut dur_info: Option<(i32, i32)> = None;
+
+        if let Some(max) = stack_max_damage(world, stack) {
+            let rem = max.saturating_sub(stack.damage()) as i32;
+            let max_i = max as i32;
+            dur_info = Some((rem, max_i));
+            if uku::should_warn(rem, max_i, &cfg) {
+                warn = true;
+                bob = uku::warning_bob_offset(now_ticks, &cfg) as f32;
+            }
+        }
+
+        draw.item_stack(stack, [sx + 3.0, sy + 3.0 + bob], 16.0);
+
+        if warn {
+            draw.text("!", [sx + 16.0, sy + 1.0], 0xFFFF_3333, true);
+        }
+
+        if cfg.durability_text
+            && let Some((rem, max_i)) = dur_info
+            && max_i > 0
+        {
+            let frac = (rem as f64 / max_i as f64).clamp(0.0, 1.0);
+            let label = if cfg.durability_percent {
+                format!("{}%", (frac * 100.0).round() as i32)
             } else {
-                for i in 0..slots {
-                    let sy = y + i as f32 * STEP as f32;
-                    let left = [0.0, 0.0, (SIZE - 1) as f32, SIZE as f32];
-                    let border = [181.0, 0.0, 1.0, SIZE as f32];
-                    let mut drew = false;
-                    for name in HOTBAR_SPRITE {
-                        if draw.sprite(name, left, [x, sy, (SIZE - 1) as f32, SIZE as f32], None) {
-                            draw.sprite(name, border, [x + (SIZE - 1) as f32, sy, 1.0, SIZE as f32], None);
-                            draw.sprite(name, border, [x, sy, 1.0, SIZE as f32], None);
-                            drew = true;
-                            break;
-                        }
-                    }
-                    if !drew {
-                        draw.fill([x, sy, SIZE as f32, SIZE as f32], SLOT_EDGE);
-                        draw.fill([x + 2.0, sy + 2.0, (SIZE - 4) as f32, (SIZE - 4) as f32], SLOT_FILL);
-                    }
+                format!("{rem}")
+            };
+            let color = durability_color(frac);
+            let tw = draw.text_width(&label);
+            match cfg.orientation {
+                Orientation::Horizontal => {
+                    let tx = sx + (SIZE as f32 - tw) / 2.0;
+                    let ty = sy - 10.0;
+                    draw.text(&label, [tx, ty], color, true);
+                }
+                Orientation::Vertical => {
+                    let tx = if cfg.side == Side::Right {
+                        sx - tw - 3.0
+                    } else {
+                        sx + SIZE as f32 + 2.0
+                    };
+                    let ty = sy + 7.0;
+                    draw.text(&label, [tx, ty], color, true);
                 }
             }
         }
@@ -193,7 +313,7 @@ fn draw_slot_frames(draw: &mut dyn DrawContext, cfg: &ArmorHudConfig, x: f32, y:
 }
 
 // ---------------------------------------------------------------------------------------------
-// AppleSkin helpers (resource-pack-adaptive golden outline around any 9x9 hunger icon)
+// AppleSkin helpers (resource-pack-adaptive ~75% golden outline + edibility check)
 // ---------------------------------------------------------------------------------------------
 
 fn shown_food(host: &dyn ClientHost) -> Option<PlayerFood> {
@@ -226,20 +346,38 @@ fn food_values(host: &dyn Host, stack: &ItemStack) -> Option<FoodValues> {
         Tag::Double(bits) => Some(f64::from_bits(*bits)),
         _ => None,
     };
+    let can_always_eat = match number("can_always_eat") {
+        Some(v) => v != 0.0,
+        None => matches!(
+            stack.item().id(host).as_str(),
+            "minecraft:golden_apple"
+                | "minecraft:enchanted_golden_apple"
+                | "minecraft:chorus_fruit"
+                | "minecraft:honey_bottle"
+        ),
+    };
     Some(FoodValues {
         nutrition: number("nutrition")? as i32,
         saturation: number("saturation").unwrap_or(0.0) as f32,
+        can_always_eat,
     })
 }
 
-fn held_food(host: &dyn ClientHost) -> Option<FoodValues> {
+fn can_eat_now(food_level: i32, values: FoodValues) -> bool {
+    food_level < 20 || values.can_always_eat
+}
+
+/// Returns the held food that the player can actually consume right now
+/// (checks MainHand first, then OffHand; skips normal foods at 20 hunger).
+fn edible_held_food(host: &dyn ClientHost, food_level: i32) -> Option<FoodValues> {
     let player = host.local_player()?;
     let world: &dyn Host = host;
     let living = host.living(player.entity())?;
     [EquipmentSlot::MainHand, EquipmentSlot::OffHand]
         .into_iter()
         .filter_map(|slot| living.equipment(world, slot))
-        .find_map(|stack| food_values(world, &stack))
+        .filter_map(|stack| food_values(world, &stack))
+        .find(|&values| can_eat_now(food_level, values))
 }
 
 fn food_row(size: [f32; 2]) -> (f32, f32) {
@@ -250,8 +388,6 @@ fn tint_color(alpha: u8, rgb: u32) -> u32 {
     ((alpha as u32) << 24) | (rgb & 0x00FF_FFFF)
 }
 
-/// Draws a ~75% opacity golden outline wrapping *around* each saturated 9x9 hunger icon
-/// without washing out or blocking the resource pack's underlying food icon.
 fn draw_saturation_overlay(
     draw: &mut dyn DrawContext,
     right: f32,
@@ -274,12 +410,10 @@ fn draw_saturation_overlay(
         }
         let x = right - i as f32 * ICON_STEP - ICON;
 
-        // Very subtle warm tint so the pack's steak/food icon stays sharp and visible
         let sprite_name = if icon_sat >= 1.5 { "hud/food_full" } else { "hud/food_half" };
         let sprite_alpha = ((if icon_sat < 0.5 { 18.0 } else { 28.0 }) * alpha) as u8;
         draw.sprite(sprite_name, src, [x, top, ICON, ICON], Some(tint_color(sprite_alpha, gold_rgb)));
 
-        // ~75% opacity golden border around the icon edges (right-to-left)
         let edge = tint_color((191.0 * alpha) as u8, gold_rgb);
         let soft = tint_color((110.0 * alpha) as u8, gold_rgb);
 
@@ -339,6 +473,101 @@ fn estimated_health(food: i32, saturation: f32, exhaustion: f32, values: FoodVal
     health
 }
 
+fn draw_appleskin(host: &dyn ClientHost, draw: &mut dyn DrawContext, state: &ModState) {
+    if !host.on(ID) || !toggle(host, "appleskin", true) {
+        return;
+    }
+    let Some(food) = shown_food(host) else {
+        return;
+    };
+    let (right, top) = food_row(draw.size());
+
+    // 1. Current saturation (75% golden outline around icons, adapts to any pack)
+    if toggle(host, "appleskin_saturation", true) && food.saturation > 0.0 {
+        draw_saturation_overlay(draw, right, top, 0.0, food.saturation, 1.0);
+    }
+
+    // 2. Held food preview (ONLY when player can actually eat the held item right now!)
+    if !toggle(host, "appleskin_preview", true) {
+        return;
+    }
+    let Some(values) = edible_held_food(host, food.level) else {
+        return;
+    };
+    let alpha = state.food_flash_alpha();
+    if alpha <= 0.02 {
+        return;
+    }
+    let a_byte = (alpha * 255.0) as u8;
+    let src = [0.0, 0.0, ICON, ICON];
+
+    if values.nutrition > 0 {
+        let modified = (food.level + values.nutrition).clamp(0, 20);
+        let start = (food.level / 2).max(0);
+        let end = (modified + 1) / 2;
+        for i in start..end {
+            let x = right - i as f32 * ICON_STEP - ICON;
+            let half = i * 2 + 1 == modified;
+            draw.sprite(
+                "hud/food_empty",
+                src,
+                [x, top, ICON, ICON],
+                Some(tint_color(a_byte / 3, 0x00FF_FFFF)),
+            );
+            draw.sprite(
+                if half { "hud/food_half" } else { "hud/food_full" },
+                src,
+                [x, top, ICON, ICON],
+                Some(tint_color(a_byte, 0x00FF_FFFF)),
+            );
+        }
+    }
+
+    let new_food = (food.level + values.nutrition).min(20) as f32;
+    let gained_sat = (new_food - food.saturation).min(values.saturation).max(0.0);
+    if toggle(host, "appleskin_saturation", true) && gained_sat > 0.05 {
+        draw_saturation_overlay(
+            draw,
+            right,
+            top,
+            food.saturation,
+            food.saturation + gained_sat,
+            (alpha / 0.65).clamp(0.0, 1.0),
+        );
+    }
+
+    if let Some(player) = host.local_player()
+        && let Some(living) = host.living(player.entity())
+        && let Some(health) = living.health(host)
+        && health < 20.0
+    {
+        let gain = estimated_health(food.level, food.saturation, food.exhaustion, values);
+        if gain > 0.0 {
+            let current_hp = health.ceil() as i32;
+            let target_hp = ((health + gain).ceil() as i32).min(20);
+            let left = (draw.size()[0] / 2.0).floor() - HOTBAR_HALF;
+            let start = (current_hp / 2).max(0);
+            let end = (target_hp + 1) / 2;
+            for i in start..end.min(10) {
+                let hx = left + i as f32 * ICON_STEP;
+                let half = i * 2 + 1 == target_hp;
+                draw.sprite(
+                    "hud/heart/container",
+                    src,
+                    [hx, top, ICON, ICON],
+                    Some(tint_color(a_byte / 3, 0x00FF_FFFF)),
+                );
+                draw.sprite(
+                    if half { "hud/heart/half" } else { "hud/heart/full" },
+                    src,
+                    [hx, top, ICON, ICON],
+                    Some(tint_color(a_byte, 0x00FF_FFFF)),
+                );
+            }
+        }
+    }
+}
+
 #[mod_api::horizon_mod]
 impl Hooks for ArmorHudAppleSkin {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
@@ -378,8 +607,9 @@ impl Hooks for ArmorHudAppleSkin {
             self.state.update_food_hold(false, now);
             return;
         }
-        let holding = held_food(host).is_some();
-        self.state.update_food_hold(holding, now);
+        let holding_edible = shown_food(host)
+            .is_some_and(|food| edible_held_food(host, food.level).is_some());
+        self.state.update_food_hold(holding_edible, now);
     }
 
     fn gui_layer_pre(&self, host: &dyn ClientHost, event: &mut GuiLayerPreEvent<'_>) -> mod_api::Flow {
@@ -400,229 +630,12 @@ impl Hooks for ArmorHudAppleSkin {
     }
 
     fn gui_layer_post(&self, host: &dyn ClientHost, event: &mut GuiLayerPostEvent<'_>) {
-        if event.layer != "minecraft:player_health"
-            || !host.on(ID)
-            || !toggle(host, "appleskin", true)
-        {
+        if event.layer == "minecraft:hotbar" {
+            draw_armor_hud(host, &mut *event.draw, &self.state);
             return;
         }
-        let Some(food) = shown_food(host) else {
-            return;
-        };
-        let draw = &mut *event.draw;
-        let (right, top) = food_row(draw.size());
-
-        // 1. Current saturation (75% golden outline around icons, adapts to any pack)
-        if toggle(host, "appleskin_saturation", true) && food.saturation > 0.0 {
-            draw_saturation_overlay(draw, right, top, 0.0, food.saturation, 1.0);
-        }
-
-        // 2. Held food preview
-        if !toggle(host, "appleskin_preview", true) {
-            return;
-        }
-        let Some(values) = held_food(host) else {
-            return;
-        };
-        let alpha = self.state.food_flash_alpha();
-        if alpha <= 0.02 {
-            return;
-        }
-        let a_byte = (alpha * 255.0) as u8;
-        let src = [0.0, 0.0, ICON, ICON];
-
-        if values.nutrition > 0 {
-            let modified = (food.level + values.nutrition).clamp(0, 20);
-            let start = (food.level / 2).max(0);
-            let end = (modified + 1) / 2;
-            for i in start..end {
-                let x = right - i as f32 * ICON_STEP - ICON;
-                let half = i * 2 + 1 == modified;
-                draw.sprite(
-                    "hud/food_empty",
-                    src,
-                    [x, top, ICON, ICON],
-                    Some(tint_color(a_byte / 3, 0x00FF_FFFF)),
-                );
-                draw.sprite(
-                    if half { "hud/food_half" } else { "hud/food_full" },
-                    src,
-                    [x, top, ICON, ICON],
-                    Some(tint_color(a_byte, 0x00FF_FFFF)),
-                );
-            }
-        }
-
-        let new_food = (food.level + values.nutrition).min(20) as f32;
-        let gained_sat = (new_food - food.saturation).min(values.saturation).max(0.0);
-        if toggle(host, "appleskin_saturation", true) && gained_sat > 0.05 {
-            draw_saturation_overlay(
-                draw,
-                right,
-                top,
-                food.saturation,
-                food.saturation + gained_sat,
-                (alpha / 0.65).clamp(0.0, 1.0),
-            );
-        }
-
-        if let Some(player) = host.local_player()
-            && let Some(living) = host.living(player.entity())
-            && let Some(health) = living.health(host)
-            && health < 20.0
-        {
-            let gain = estimated_health(food.level, food.saturation, food.exhaustion, values);
-            if gain > 0.0 {
-                let current_hp = health.ceil() as i32;
-                let target_hp = ((health + gain).ceil() as i32).min(20);
-                let left = (draw.size()[0] / 2.0).floor() - HOTBAR_HALF;
-                let start = (current_hp / 2).max(0);
-                let end = (target_hp + 1) / 2;
-                for i in start..end.min(10) {
-                    let hx = left + i as f32 * ICON_STEP;
-                    let half = i * 2 + 1 == target_hp;
-                    draw.sprite(
-                        "hud/heart/container",
-                        src,
-                        [hx, top, ICON, ICON],
-                        Some(tint_color(a_byte / 3, 0x00FF_FFFF)),
-                    );
-                    draw.sprite(
-                        if half { "hud/heart/half" } else { "hud/heart/full" },
-                        src,
-                        [hx, top, ICON, ICON],
-                        Some(tint_color(a_byte, 0x00FF_FFFF)),
-                    );
-                }
-            }
-        }
-    }
-
-    fn gui_render_post(&self, host: &dyn ClientHost, event: &mut GuiRenderPostEvent<'_>) {
-        if event.gui_hidden || !host.on(ID) {
-            return;
-        }
-        if !toggle(host, "armor_in_screens", true) && !host.playing() {
-            return;
-        }
-        let cfg = read_armor_cfg(host);
-        if !cfg.enabled {
-            return;
-        }
-        let Some(player) = host.local_player() else {
-            return;
-        };
-        let world: &dyn Host = host;
-        let Some(living) = host.living(player.entity()) else {
-            return;
-        };
-
-        let mut slot_list = Vec::with_capacity(6);
-        let armor_order = if cfg.reversed {
-            [EquipmentSlot::Head, EquipmentSlot::Chest, EquipmentSlot::Legs, EquipmentSlot::Feet]
-        } else {
-            [EquipmentSlot::Feet, EquipmentSlot::Legs, EquipmentSlot::Chest, EquipmentSlot::Head]
-        };
-        for slot in armor_order {
-            slot_list.push(living.equipment(world, slot));
-        }
-        if cfg.off_hand_durability {
-            let off = living.equipment(world, EquipmentSlot::OffHand);
-            if off.as_ref().is_some_and(|s| stack_max_damage(world, s).is_some()) {
-                slot_list.push(off);
-            }
-        }
-        if cfg.main_hand_durability {
-            let main = living.equipment(world, EquipmentSlot::MainHand);
-            if main.as_ref().is_some_and(|s| stack_max_damage(world, s).is_some()) {
-                slot_list.push(main);
-            }
-        }
-
-        let items: Vec<Option<ItemStack>> = if cfg.show_empty {
-            if slot_list.iter().any(|s| s.is_some()) {
-                slot_list
-            } else {
-                Vec::new()
-            }
-        } else {
-            slot_list.into_iter().filter(|s| s.is_some()).collect()
-        };
-
-        let offhand_empty = living.equipment(world, EquipmentSlot::OffHand).is_none();
-        let p_state = PlayerState { offhand_empty };
-
-        let draw = &mut *event.batch;
-        let size = draw.size();
-        let Some((rx, ry, _, _)) =
-            uku::get_widget_rect(&cfg, &p_state, items.len(), size[0] as i32, size[1] as i32)
-        else {
-            return;
-        };
-        let base_x = rx as f32;
-        let base_y = ry as f32;
-
-        draw_slot_frames(draw, &cfg, base_x, base_y, items.len());
-
-        let now_ticks = self.state.current_tick();
-        for (i, slot_opt) in items.iter().enumerate() {
-            let Some(stack) = slot_opt else {
-                continue;
-            };
-            let (sx, sy) = match cfg.orientation {
-                Orientation::Horizontal => (base_x + i as f32 * STEP as f32, base_y),
-                Orientation::Vertical => (base_x, base_y + i as f32 * STEP as f32),
-            };
-
-            let mut bob = 0.0_f32;
-            let mut warn = false;
-            let mut dur_info: Option<(i32, i32)> = None;
-
-            if let Some(max) = stack_max_damage(world, stack) {
-                let rem = max.saturating_sub(stack.damage()) as i32;
-                let max_i = max as i32;
-                dur_info = Some((rem, max_i));
-                if uku::should_warn(rem, max_i, &cfg) {
-                    warn = true;
-                    bob = uku::warning_bob_offset(now_ticks, &cfg) as f32;
-                }
-            }
-
-            draw.item_stack(stack, [sx + 3.0, sy + 3.0 + bob], 16.0);
-
-            if warn {
-                draw.text("!", [sx + 16.0, sy + 1.0], 0xFFFF_3333, true);
-            }
-
-            if cfg.durability_text
-                && let Some((rem, max_i)) = dur_info
-                && max_i > 0
-            {
-                let frac = (rem as f64 / max_i as f64).clamp(0.0, 1.0);
-                let label = if cfg.durability_percent {
-                    format!("{}%", (frac * 100.0).round() as i32)
-                } else {
-                    format!("{rem}")
-                };
-                let color = durability_color(frac);
-                let tw = draw.text_width(&label);
-                match cfg.orientation {
-                    Orientation::Horizontal => {
-                        let tx = sx + (SIZE as f32 - tw) / 2.0;
-                        let ty = sy - 10.0;
-                        draw.text(&label, [tx, ty], color, true);
-                    }
-                    Orientation::Vertical => {
-                        let tx = if cfg.side == Side::Right {
-                            sx - tw - 3.0
-                        } else {
-                            sx + SIZE as f32 + 2.0
-                        };
-                        let ty = sy + 7.0;
-                        draw.text(&label, [tx, ty], color, true);
-                    }
-                }
-            }
+        if event.layer == "minecraft:player_health" {
+            draw_appleskin(host, &mut *event.draw, &self.state);
         }
     }
 }
