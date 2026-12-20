@@ -16,12 +16,12 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Restore cargo-horizon-mod binary
+      - name: Restore cargo-horizon-mod binary (2026-12-20)
         id: cache-tool
         uses: actions/cache/restore@v4
         with:
           path: ~/.cargo/bin/cargo-horizon-mod
-          key: cargo-horizon-mod-${{ runner.os }}-v1
+          key: cargo-horizon-mod-${{ runner.os }}-v2-c666da0
 
       - name: Install Horizon Mod Tooling
         if: steps.cache-tool.outputs.cache-hit != 'true'
@@ -33,15 +33,24 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.cargo/bin/cargo-horizon-mod
-          key: cargo-horizon-mod-${{ runner.os }}-v1
+          key: cargo-horizon-mod-${{ runner.os }}-v2-c666da0
 
-      - name: Cache Horizon SDK
+      - name: Pin 2026-12-20 (c666da0) SDK SHA
+        run: |
+          SDK_SHA=$(git ls-remote https://github.com/horizon-rust/horizon.git refs/tags/nightly-source/2026-12-20-c666da0 | awk '{print $1}')
+          if [ -z "$SDK_SHA" ]; then
+            SDK_SHA=$(git ls-remote https://github.com/horizon-rust/horizon.git refs/heads/main | awk '{print $1}')
+          fi
+          echo "SDK SHA: $SDK_SHA"
+          sed -i "s/^sdk = .*/sdk = \"$SDK_SHA\"/" Cargo.toml
+
+      - name: Cache Horizon SDK (c666da0)
         uses: actions/cache@v4
         with:
           path: .horizon/sdk
-          key: horizon-sdk-${{ hashFiles('Cargo.toml') }}
+          key: horizon-sdk-c666da0-${{ runner.os }}
 
-      - name: Cache Rustup + Cargo Group Target
+      - name: Cache Rustup + Cargo Group Target (c666da0)
         uses: actions/cache@v4
         with:
           path: |
@@ -49,9 +58,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/horizon-mod/group
-          key: horizon-armor-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'src/**') }}
+          key: horizon-armor-c666da0-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'src/**') }}
           restore-keys: |
-            horizon-armor-${{ runner.os }}-
+            horizon-armor-c666da0-${{ runner.os }}-
 
       - name: Build Armor HUD + AppleSkin .hmod
         run: cargo horizon-mod build --wasm
