@@ -8,33 +8,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Cache Horizon SDK
-        uses: actions/cache@v4
-        with:
-          path: .horizon/sdk
-          key: horizon-sdk-${{ hashFiles('Cargo.toml') }}
-
-      - name: Print Exact Remaining SDK Types & Fluxxy Reference
+      - name: Print Fluxxy Reference Functions
         run: |
-          echo "=== DRAW.RS TAIL ==="
-          sed -n '80,220p' .horizon/sdk/api/crates/horizon-mod-vocab/src/host/draw.rs || true
-
-          echo "=== PLAYERS & VIEW CLIENT HOST ==="
-          cat .horizon/sdk/api/crates/horizon-mod-vocab/src/host/players.rs | head -n 160 || true
-          cat .horizon/sdk/api/crates/horizon-mod-vocab/src/host/client_view.rs | head -n 120 || true
-          cat .horizon/sdk/api/crates/horizon-mod-vocab/src/host/client_options.rs | head -n 120 || true
-
-          echo "=== PLAYERFOOD & EQUIPMENTSLOT ==="
-          grep -rn --exclude-dir=target -A 18 -E "pub struct PlayerFood\b|pub enum EquipmentSlot\b|pub struct FoodProperties\b" .horizon/sdk/api/crates/ || true
-
-          echo "=== ITEMSTACK METHODS ==="
-          grep -rn --exclude-dir=target -A 6 -E "pub fn (item|count|is_empty|damage|max_damage|food)\(" .horizon/sdk/api/crates/horizon-mod-vocab/src/item/ || true
-
-          echo "=== FLUXXY REFERENCE ==="
-          rm -rf _fluxxy
-          git clone --depth 1 https://github.com/fluxxy33/fluxxy-pvp-pack.git _fluxxy || true
-          find _fluxxy/src -type f || true
-          grep -rn -E "food|saturation|armor|equipment|sprite|item_stack|hud/" _fluxxy/src/ | head -n 140 || true
+          git clone --depth 1 https://github.com/fluxxy33/fluxxy-pvp-pack.git _fluxxy
+          echo "=== LINES 120-220 ==="
+          sed -n '120,220p' _fluxxy/src/lib.rs
+          echo "=== LINES 295-465 ==="
+          sed -n '295,465p' _fluxxy/src/lib.rs
+          echo "=== LINES 575-790 ==="
+          sed -n '575,790p' _fluxxy/src/lib.rs
