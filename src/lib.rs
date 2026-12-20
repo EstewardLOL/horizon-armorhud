@@ -15,6 +15,7 @@ use uku::{Anchor, ArmorHudConfig, Orientation, PlayerState, Side, Style, STEP, S
 const ID: &str = "armor_hud_plus";
 
 // Vanilla HUD / hotbar constants
+const HOTBAR_SPRITE: [&str; 2] = ["hud/hotbar", "gui/sprites/hud/hotbar"];
 const FRAME_BORDER: u32 = 0x84FF_FFFF;
 const FRAME_BG: u32 = 0x3800_0000;
 const SLOT_FILL: u32 = 0x7020_2020;
@@ -142,8 +143,36 @@ fn durability_color(frac: f64) -> u32 {
     }
 }
 
-/// Draws a single clean slot box with a flat translucent interior and 4
-/// non-overlapping 1px border lines (never double-bordered, never missing an edge).
+/// 3-slice draw of the active resource pack's `hud/hotbar` (2px left cap + middle + 2px right cap)
+/// so it matches both vanilla (border at x=0 / x=181) and minimalist packs (1px outer padding,
+/// border at x=1 / x=180) with exact height, borders, and no missing side.
+fn draw_hotbar_bar(draw: &mut dyn DrawContext, x: f32, y: f32, width: f32) -> bool {
+    let h = SIZE as f32;
+    let mid_w = (width - 4.0).max(0.0);
+    for name in HOTBAR_SPRITE {
+        if draw.sprite(name, [0.0, 0.0, 2.0, h], [x, y, 2.0, h], None) {
+            if mid_w > 0.0 {
+                draw.sprite(name, [2.0, 0.0, mid_w.min(178.0), h], [x + 2.0, y, mid_w, h], None);
+            }
+            draw.sprite(name, [180.0, 0.0, 2.0, h], [x + width - 2.0, y, 2.0, h], None);
+            return true;
+        }
+    }
+    false
+}
+
+fn draw_fallback_box(draw: &mut dyn DrawContext, x: f32, y: f32, w: f32, h: f32) {
+    let inner_w = (w - 2.0).max(0.0);
+    let inner_h = (h - 2.0).max(0.0);
+    if inner_w > 0.0 && inner_h > 0.0 {
+        draw.fill([x + 1.0, y + 1.0, inner_w, inner_h], FRAME_BG);
+    }
+    draw.fill([x, y, w, 1.0], FRAME_BORDER);
+    draw.fill([x, y + h - 1.0, w, 1.0], FRAME_BORDER);
+    draw.fill([x, y + 1.0, 1.0, inner_h], FRAME_BORDER);
+    draw.fill([x + w - 1.0, y + 1.0, 1.0, inner_h], FRAME_BORDER);
+}
+
 fn draw_slot_frames(draw: &mut dyn DrawContext, cfg: &ArmorHudConfig, x: f32, y: f32, slots: usize) {
     let (w, h) = match cfg.orientation {
         Orientation::Horizontal => (slots as f32 * STEP as f32 + 2.0, SIZE as f32),
@@ -156,15 +185,18 @@ fn draw_slot_frames(draw: &mut dyn DrawContext, cfg: &ArmorHudConfig, x: f32, y:
             draw.fill([x, y, w, h], SLOT_FILL);
         }
         Style::Hotbar => {
-            let inner_w = (w - 2.0).max(0.0);
-            let inner_h = (h - 2.0).max(0.0);
-            if inner_w > 0.0 && inner_h > 0.0 {
-                draw.fill([x + 1.0, y + 1.0, inner_w, inner_h], FRAME_BG);
+            if cfg.orientation == Orientation::Horizontal {
+                if !draw_hotbar_bar(draw, x, y, w) {
+                    draw_fallback_box(draw, x, y, w, h);
+                }
+            } else {
+                for i in 0..slots {
+                    let sy = y + i as f32 * STEP as f32;
+                    if !draw_hotbar_bar(draw, x, sy, SIZE as f32) {
+                        draw_fallback_box(draw, x, sy, SIZE as f32, SIZE as f32);
+                    }
+                }
             }
-            draw.fill([x, y, w, 1.0], FRAME_BORDER);                       // top
-            draw.fill([x, y + h - 1.0, w, 1.0], FRAME_BORDER);             // bottom
-            draw.fill([x, y + 1.0, 1.0, inner_h], FRAME_BORDER);           // left
-            draw.fill([x + w - 1.0, y + 1.0, 1.0, inner_h], FRAME_BORDER); // right
         }
     }
 }
