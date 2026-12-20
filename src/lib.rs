@@ -155,10 +155,11 @@ fn draw_slot_frames(draw: &mut dyn DrawContext, cfg: &ArmorHudConfig, x: f32, y:
             if cfg.orientation == Orientation::Horizontal {
                 let width = slots as f32 * STEP as f32 + 2.0;
                 let left = [0.0, 0.0, width - 1.0, SIZE as f32];
-                let right = [181.0, 0.0, 1.0, SIZE as f32];
+                let border = [181.0, 0.0, 1.0, SIZE as f32];
                 for name in HOTBAR_SPRITE {
                     if draw.sprite(name, left, [x, y, width - 1.0, SIZE as f32], None) {
-                        draw.sprite(name, right, [x + width - 1.0, y, 1.0, SIZE as f32], None);
+                        draw.sprite(name, border, [x + width - 1.0, y, 1.0, SIZE as f32], None);
+                        draw.sprite(name, border, [x, y, 1.0, SIZE as f32], None);
                         return;
                     }
                 }
@@ -171,11 +172,12 @@ fn draw_slot_frames(draw: &mut dyn DrawContext, cfg: &ArmorHudConfig, x: f32, y:
                 for i in 0..slots {
                     let sy = y + i as f32 * STEP as f32;
                     let left = [0.0, 0.0, (SIZE - 1) as f32, SIZE as f32];
-                    let right = [181.0, 0.0, 1.0, SIZE as f32];
+                    let border = [181.0, 0.0, 1.0, SIZE as f32];
                     let mut drew = false;
                     for name in HOTBAR_SPRITE {
                         if draw.sprite(name, left, [x, sy, (SIZE - 1) as f32, SIZE as f32], None) {
-                            draw.sprite(name, right, [x + (SIZE - 1) as f32, sy, 1.0, SIZE as f32], None);
+                            draw.sprite(name, border, [x + (SIZE - 1) as f32, sy, 1.0, SIZE as f32], None);
+                            draw.sprite(name, border, [x, sy, 1.0, SIZE as f32], None);
                             drew = true;
                             break;
                         }
@@ -248,8 +250,8 @@ fn tint_color(alpha: u8, rgb: u32) -> u32 {
     ((alpha as u32) << 24) | (rgb & 0x00FF_FFFF)
 }
 
-/// Draws a golden pixel outline wrapping *around* each saturated 9x9 hunger icon
-/// (full, 3/4, half, or quarter from the right) plus a soft golden tint over the pack's sprite.
+/// Draws a ~75% opacity golden outline wrapping *around* each saturated 9x9 hunger icon
+/// without washing out or blocking the resource pack's underlying food icon.
 fn draw_saturation_overlay(
     draw: &mut dyn DrawContext,
     right: f32,
@@ -272,35 +274,29 @@ fn draw_saturation_overlay(
         }
         let x = right - i as f32 * ICON_STEP - ICON;
 
-        // Soft golden tint on the resource pack's own icon
+        // Very subtle warm tint so the pack's steak/food icon stays sharp and visible
         let sprite_name = if icon_sat >= 1.5 { "hud/food_full" } else { "hud/food_half" };
-        let sprite_alpha = ((if icon_sat < 0.5 { 60.0 } else { 110.0 }) * alpha) as u8;
+        let sprite_alpha = ((if icon_sat < 0.5 { 18.0 } else { 28.0 }) * alpha) as u8;
         draw.sprite(sprite_name, src, [x, top, ICON, ICON], Some(tint_color(sprite_alpha, gold_rgb)));
 
-        // Crisp 1px rounded golden outline around the icon (right-to-left)
-        let edge = tint_color((245.0 * alpha) as u8, gold_rgb);
-        let soft = tint_color((140.0 * alpha) as u8, gold_rgb);
+        // ~75% opacity golden border around the icon edges (right-to-left)
+        let edge = tint_color((191.0 * alpha) as u8, gold_rgb);
+        let soft = tint_color((110.0 * alpha) as u8, gold_rgb);
 
         if icon_sat >= 1.55 {
-            // Full icon: wrap all 4 sides cleanly (rounded corners)
             draw.fill([x + 1.0, top, 7.0, 1.0], edge);       // top
             draw.fill([x + 1.0, top + 8.0, 7.0, 1.0], edge); // bottom
             draw.fill([x, top + 1.0, 1.0, 7.0], edge);       // left
             draw.fill([x + 8.0, top + 1.0, 1.0, 7.0], edge); // right
-            draw.fill([x + 1.0, top + 1.0, 7.0, 7.0], tint_color((36.0 * alpha) as u8, gold_rgb));
         } else if icon_sat >= 0.95 {
-            // Half icon: wrap right half (right edge + right half of top & bottom)
             draw.fill([x + 4.0, top, 4.0, 1.0], edge);       // top-right
             draw.fill([x + 4.0, top + 8.0, 4.0, 1.0], edge); // bottom-right
             draw.fill([x + 8.0, top + 1.0, 1.0, 7.0], edge); // right
-            draw.fill([x + 4.0, top + 1.0, 4.0, 7.0], tint_color((30.0 * alpha) as u8, gold_rgb));
         } else if icon_sat >= 0.45 {
-            // Quarter-half icon: wrap top-right & right edge
             draw.fill([x + 5.0, top, 3.0, 1.0], edge);
             draw.fill([x + 8.0, top + 1.0, 1.0, 5.0], edge);
             draw.fill([x + 6.0, top + 8.0, 2.0, 1.0], soft);
         } else {
-            // Sliver: subtle top-right corner accent
             draw.fill([x + 6.0, top, 2.0, 1.0], soft);
             draw.fill([x + 8.0, top + 1.0, 1.0, 3.0], soft);
         }
@@ -416,7 +412,7 @@ impl Hooks for ArmorHudAppleSkin {
         let draw = &mut *event.draw;
         let (right, top) = food_row(draw.size());
 
-        // 1. Current saturation (golden outline around icons, adapts to any pack)
+        // 1. Current saturation (75% golden outline around icons, adapts to any pack)
         if toggle(host, "appleskin_saturation", true) && food.saturation > 0.0 {
             draw_saturation_overlay(draw, right, top, 0.0, food.saturation, 1.0);
         }
