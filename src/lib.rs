@@ -15,8 +15,8 @@ use uku::{Anchor, ArmorHudConfig, Orientation, PlayerState, Side, Style, STEP, S
 const ID: &str = "armor_hud_plus";
 
 // Vanilla HUD / hotbar constants
-const HOTBAR_SPRITE: [&str; 2] = ["hud/hotbar", "gui/sprites/hud/hotbar"];
-const FRAME_BORDER: u32 = 0x99FF_FFFF;
+const FRAME_BORDER: u32 = 0x84FF_FFFF;
+const FRAME_BG: u32 = 0x3800_0000;
 const SLOT_FILL: u32 = 0x7020_2020;
 const HOTBAR_HALF: f32 = 91.0;
 const FOOD_ABOVE_BOTTOM: f32 = 39.0;
@@ -142,8 +142,8 @@ fn durability_color(frac: f64) -> u32 {
     }
 }
 
-/// Draws the slot box with 4 mathematically non-overlapping 1px border lines so
-/// left, right, top, and bottom are always identical with no clipped or missing edge.
+/// Draws a single clean slot box with a flat translucent interior and 4
+/// non-overlapping 1px border lines (never double-bordered, never missing an edge).
 fn draw_slot_frames(draw: &mut dyn DrawContext, cfg: &ArmorHudConfig, x: f32, y: f32, slots: usize) {
     let (w, h) = match cfg.orientation {
         Orientation::Horizontal => (slots as f32 * STEP as f32 + 2.0, SIZE as f32),
@@ -156,30 +156,14 @@ fn draw_slot_frames(draw: &mut dyn DrawContext, cfg: &ArmorHudConfig, x: f32, y:
             draw.fill([x, y, w, h], SLOT_FILL);
         }
         Style::Hotbar => {
-            // 1. Interior fill from the active resource pack's hotbar sprite (inset by 1px on all sides)
             let inner_w = (w - 2.0).max(0.0);
             let inner_h = (h - 2.0).max(0.0);
-            let mut drew_bg = false;
             if inner_w > 0.0 && inner_h > 0.0 {
-                let src = match cfg.orientation {
-                    Orientation::Horizontal => [1.0, 1.0, inner_w.min(180.0), 20.0],
-                    Orientation::Vertical => [1.0, 1.0, 20.0, 20.0],
-                };
-                for name in HOTBAR_SPRITE {
-                    if draw.sprite(name, src, [x + 1.0, y + 1.0, inner_w, inner_h], None) {
-                        drew_bg = true;
-                        break;
-                    }
-                }
+                draw.fill([x + 1.0, y + 1.0, inner_w, inner_h], FRAME_BG);
             }
-            if !drew_bg && inner_w > 0.0 && inner_h > 0.0 {
-                draw.fill([x + 1.0, y + 1.0, inner_w, inner_h], SLOT_FILL);
-            }
-
-            // 2. Crisp, even 4-sided 1px border (zero corner overlap, never clipped by sprite UVs)
-            draw.fill([x, y, w, 1.0], FRAME_BORDER);                   // top
-            draw.fill([x, y + h - 1.0, w, 1.0], FRAME_BORDER);         // bottom
-            draw.fill([x, y + 1.0, 1.0, inner_h], FRAME_BORDER);       // left
+            draw.fill([x, y, w, 1.0], FRAME_BORDER);                       // top
+            draw.fill([x, y + h - 1.0, w, 1.0], FRAME_BORDER);             // bottom
+            draw.fill([x, y + 1.0, 1.0, inner_h], FRAME_BORDER);           // left
             draw.fill([x + w - 1.0, y + 1.0, 1.0, inner_h], FRAME_BORDER); // right
         }
     }
