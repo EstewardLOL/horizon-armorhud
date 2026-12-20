@@ -1,0 +1,72 @@
+name: Build Armor HUD Mod
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Restore cargo-horizon-mod binary
+        id: cache-tool
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cargo/bin/cargo-horizon-mod
+          key: cargo-horizon-mod-${{ runner.os }}-v1
+
+      - name: Install Horizon Mod Tooling
+        if: steps.cache-tool.outputs.cache-hit != 'true'
+        run: |
+          cargo install --locked --git https://github.com/horizon-rust/horizon cargo-horizon-mod
+
+      - name: Save cargo-horizon-mod binary
+        if: always() && steps.cache-tool.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cargo/bin/cargo-horizon-mod
+          key: cargo-horizon-mod-${{ runner.os }}-v1
+
+      - name: Cache Horizon SDK
+        uses: actions/cache@v4
+        with:
+          path: .horizon/sdk
+          key: horizon-sdk-${{ hashFiles('Cargo.toml') }}
+
+      - name: Cache Rustup + Cargo Group Target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/horizon-mod/group
+          key: horizon-armor-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'src/**') }}
+          restore-keys: |
+            horizon-armor-${{ runner.os }}-
+
+      - name: Build Starter & Print APIs + uku Source
+        run: |
+          cargo horizon-mod build --wasm
+          rm -rf _uku_src
+          git clone --depth 1 https://github.com/Sparticle62ops/horizon-ukus-armor-hud.git _uku_src
+          echo "=== UKU SRC FILES ==="
+          find _uku_src/src -type f -exec head -n 400 {} +
+          FILE=".horizon/sdk/api/crates/horizon-mod-vocab/generated/mod_api_generated.rs"
+          echo "=== GUI HOOKS ==="
+          grep -n -C 5 -E "fn (gui_render_post|gui_layer_pre)\(" "$FILE" || true
+          grep -n -A 14 -E "pub struct (GuiRenderPostEvent|GuiLayerPreEvent)\b" "$FILE" || true
+          echo "=== DRAW CONTEXT ==="
+          grep -rn --exclude-dir=target -A 45 -E "pub (trait|struct) (DrawContext|GuiGraphics|GuiContext)\b" .horizon/sdk/api/crates/ || true
+          echo "=== CLIENT HOST ==="
+          grep -rn --exclude-dir=target -A 100 "pub trait ClientHost\b" .horizon/sdk/api/crates/ || true
+          echo "=== PLAYER / FOOD / ITEM ==="
+          grep -rn --exclude-dir=target -C 2 -E "fn (equipment|armor|main_hand|off_hand|food|hunger|saturation|exhaustion|damage|max_damage|is_damageable|inventory|screen_size|gui_scale|scaled_width|scaled_height|food_properties)\b" .horizon/sdk/api/crates/ | head -n 120 || true
