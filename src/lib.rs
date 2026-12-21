@@ -18,7 +18,6 @@ const ID: &str = "armor_hud_plus";
 const HOTBAR_SPRITE: [&str; 2] = ["hud/hotbar", "gui/sprites/hud/hotbar"];
 const FRAME_BORDER: u32 = 0x84FF_FFFF;
 const FRAME_BG: u32 = 0x3800_0000;
-const SLOT_FILL: u32 = 0x7020_2020;
 const HOTBAR_HALF: f32 = 91.0;
 const FOOD_ABOVE_BOTTOM: f32 = 39.0;
 const ICON: f32 = 9.0;
@@ -93,29 +92,23 @@ fn read_armor_cfg(host: &dyn ClientHost) -> ArmorHudConfig {
         } else {
             Side::Left
         },
-        offset_x: host.setting_f64("armor_offset_x").unwrap_or(0.0) as i32,
-        offset_y: host.setting_f64("armor_offset_y").unwrap_or(0.0) as i32,
-        style: if !toggle(host, "armor_frame", true) {
-            Style::None
-        } else if toggle(host, "armor_hotbar_style", true) {
-            Style::Hotbar
-        } else {
-            Style::Box
-        },
+        offset_x: 0,
+        offset_y: 0,
+        style: Style::Hotbar,
         orientation: if toggle(host, "armor_vertical", false) {
             Orientation::Vertical
         } else {
             Orientation::Horizontal
         },
-        show_empty: toggle(host, "armor_show_empty", false),
-        adhere_offhand: toggle(host, "armor_adhere_offhand", true),
-        durability_text: toggle(host, "durability_text", true),
-        durability_percent: toggle(host, "durability_percent", false),
-        off_hand_durability: toggle(host, "show_offhand", true),
-        main_hand_durability: toggle(host, "show_mainhand", false),
-        reversed: toggle(host, "armor_reversed", false),
+        show_empty: false,
+        adhere_offhand: true,
+        durability_text: false,
+        durability_percent: false,
+        off_hand_durability: false,
+        main_hand_durability: false,
+        reversed: false,
         warning_shown: toggle(host, "warning_shown", true),
-        min_durability_value: host.setting_f64("min_durability").unwrap_or(20.0) as i32,
+        min_durability_value: 20,
         min_durability_percentage: 0.1,
         warning_bob_intensity: 3,
     }
@@ -144,8 +137,7 @@ fn durability_color(frac: f64) -> u32 {
 }
 
 /// 3-slice draw of the active resource pack's `hud/hotbar` (2px left cap + middle + 2px right cap)
-/// so it matches both vanilla (border at x=0 / x=181) and minimalist packs (1px outer padding,
-/// border at x=1 / x=180) with exact height, borders, and no missing side.
+/// so it matches both vanilla and minimalist packs with exact height and all 4 borders intact.
 fn draw_hotbar_bar(draw: &mut dyn DrawContext, x: f32, y: f32, width: f32) -> bool {
     let h = SIZE as f32;
     let mid_w = (width - 4.0).max(0.0);
@@ -174,28 +166,16 @@ fn draw_fallback_box(draw: &mut dyn DrawContext, x: f32, y: f32, w: f32, h: f32)
 }
 
 fn draw_slot_frames(draw: &mut dyn DrawContext, cfg: &ArmorHudConfig, x: f32, y: f32, slots: usize) {
-    let (w, h) = match cfg.orientation {
-        Orientation::Horizontal => (slots as f32 * STEP as f32 + 2.0, SIZE as f32),
-        Orientation::Vertical => (SIZE as f32, slots as f32 * STEP as f32 + 2.0),
-    };
-
-    match cfg.style {
-        Style::None => {}
-        Style::Box => {
-            draw.fill([x, y, w, h], SLOT_FILL);
+    if cfg.orientation == Orientation::Horizontal {
+        let w = slots as f32 * STEP as f32 + 2.0;
+        if !draw_hotbar_bar(draw, x, y, w) {
+            draw_fallback_box(draw, x, y, w, SIZE as f32);
         }
-        Style::Hotbar => {
-            if cfg.orientation == Orientation::Horizontal {
-                if !draw_hotbar_bar(draw, x, y, w) {
-                    draw_fallback_box(draw, x, y, w, h);
-                }
-            } else {
-                for i in 0..slots {
-                    let sy = y + i as f32 * STEP as f32;
-                    if !draw_hotbar_bar(draw, x, sy, SIZE as f32) {
-                        draw_fallback_box(draw, x, sy, SIZE as f32, SIZE as f32);
-                    }
-                }
+    } else {
+        for i in 0..slots {
+            let sy = y + i as f32 * STEP as f32;
+            if !draw_hotbar_bar(draw, x, sy, SIZE as f32) {
+                draw_fallback_box(draw, x, sy, SIZE as f32, SIZE as f32);
             }
         }
     }
@@ -203,9 +183,6 @@ fn draw_slot_frames(draw: &mut dyn DrawContext, cfg: &ArmorHudConfig, x: f32, y:
 
 fn draw_armor_hud(host: &dyn ClientHost, draw: &mut dyn DrawContext, state: &ModState) {
     if !host.on(ID) {
-        return;
-    }
-    if !toggle(host, "armor_in_screens", true) && !host.playing() {
         return;
     }
     let cfg = read_armor_cfg(host);
@@ -221,12 +198,12 @@ fn draw_armor_hud(host: &dyn ClientHost, draw: &mut dyn DrawContext, state: &Mod
     };
 
     let mut slot_list = Vec::with_capacity(6);
-    let armor_order = if cfg.reversed {
-        [EquipmentSlot::Head, EquipmentSlot::Chest, EquipmentSlot::Legs, EquipmentSlot::Feet]
-    } else {
-        [EquipmentSlot::Feet, EquipmentSlot::Legs, EquipmentSlot::Chest, EquipmentSlot::Head]
-    };
-    for slot in armor_order {
+    for slot in [
+        EquipmentSlot::Feet,
+        EquipmentSlot::Legs,
+        EquipmentSlot::Chest,
+        EquipmentSlot::Head,
+    ] {
         slot_list.push(living.equipment(world, slot));
     }
     if cfg.off_hand_durability {
@@ -242,16 +219,7 @@ fn draw_armor_hud(host: &dyn ClientHost, draw: &mut dyn DrawContext, state: &Mod
         }
     }
 
-    let items: Vec<Option<ItemStack>> = if cfg.show_empty {
-        if slot_list.iter().any(|s| s.is_some()) {
-            slot_list
-        } else {
-            Vec::new()
-        }
-    } else {
-        slot_list.into_iter().filter(|s| s.is_some()).collect()
-    };
-
+    let items: Vec<Option<ItemStack>> = slot_list.into_iter().filter(|s| s.is_some()).collect();
     let offhand_empty = living.equipment(world, EquipmentSlot::OffHand).is_none();
     let p_state = PlayerState { offhand_empty };
 
@@ -383,8 +351,6 @@ fn can_eat_now(food_level: i32, values: FoodValues) -> bool {
     food_level < 20 || values.can_always_eat
 }
 
-/// Returns the held food that the player can actually consume right now
-/// (checks MainHand first, then OffHand; skips normal foods at 20 hunger).
 fn edible_held_food(host: &dyn ClientHost, food_level: i32) -> Option<FoodValues> {
     let player = host.local_player()?;
     let world: &dyn Host = host;
@@ -434,14 +400,14 @@ fn draw_saturation_overlay(
         let soft = tint_color((110.0 * alpha) as u8, gold_rgb);
 
         if icon_sat >= 1.55 {
-            draw.fill([x + 1.0, top, 7.0, 1.0], edge);       // top
-            draw.fill([x + 1.0, top + 8.0, 7.0, 1.0], edge); // bottom
-            draw.fill([x, top + 1.0, 1.0, 7.0], edge);       // left
-            draw.fill([x + 8.0, top + 1.0, 1.0, 7.0], edge); // right
+            draw.fill([x + 1.0, top, 7.0, 1.0], edge);
+            draw.fill([x + 1.0, top + 8.0, 7.0, 1.0], edge);
+            draw.fill([x, top + 1.0, 1.0, 7.0], edge);
+            draw.fill([x + 8.0, top + 1.0, 1.0, 7.0], edge);
         } else if icon_sat >= 0.95 {
-            draw.fill([x + 4.0, top, 4.0, 1.0], edge);       // top-right
-            draw.fill([x + 4.0, top + 8.0, 4.0, 1.0], edge); // bottom-right
-            draw.fill([x + 8.0, top + 1.0, 1.0, 7.0], edge); // right
+            draw.fill([x + 4.0, top, 4.0, 1.0], edge);
+            draw.fill([x + 4.0, top + 8.0, 4.0, 1.0], edge);
+            draw.fill([x + 8.0, top + 1.0, 1.0, 7.0], edge);
         } else if icon_sat >= 0.45 {
             draw.fill([x + 5.0, top, 3.0, 1.0], edge);
             draw.fill([x + 8.0, top + 1.0, 1.0, 5.0], edge);
@@ -498,12 +464,10 @@ fn draw_appleskin(host: &dyn ClientHost, draw: &mut dyn DrawContext, state: &Mod
     };
     let (right, top) = food_row(draw.size());
 
-    // 1. Current saturation (75% golden outline around icons, adapts to any pack)
     if toggle(host, "appleskin_saturation", true) && food.saturation > 0.0 {
         draw_saturation_overlay(draw, right, top, 0.0, food.saturation, 1.0);
     }
 
-    // 2. Held food preview (ONLY when player can actually eat the held item right now!)
     if !toggle(host, "appleskin_preview", true) {
         return;
     }
@@ -588,26 +552,13 @@ fn draw_appleskin(host: &dyn ClientHost, draw: &mut dyn DrawContext, state: &Mod
 impl Hooks for ArmorHudAppleSkin {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         let specs = [
-            // Armor HUD settings
+            // Armor HUD
             SettingSpec::toggle("armor_enabled", "Armor HUD Enabled", true),
-            SettingSpec::toggle("armor_in_screens", "Show in Chat / Pause / Inventory", true),
-            SettingSpec::toggle("armor_right_side", "Place on Right Side of Hotbar", false),
+            SettingSpec::toggle("armor_right_side", "Right Side of Hotbar", false),
             SettingSpec::toggle("armor_vertical", "Vertical Layout", false),
-            SettingSpec::toggle("armor_frame", "Show Background Frame", true),
-            SettingSpec::toggle("armor_hotbar_style", "Vanilla Hotbar Slot Style", true),
-            SettingSpec::toggle("armor_show_empty", "Show Empty Armor Slots", false),
-            SettingSpec::toggle("armor_adhere_offhand", "Shift Around Offhand Slot", true),
-            SettingSpec::toggle("show_offhand", "Show Offhand Item", true),
-            SettingSpec::toggle("show_mainhand", "Show Mainhand Item", false),
-            SettingSpec::toggle("armor_reversed", "Reverse Slot Order", false),
-            SettingSpec::toggle("durability_text", "Show Durability Number", true),
-            SettingSpec::toggle("durability_percent", "Show Durability as %", false),
             SettingSpec::toggle("warning_shown", "Low Durability Warning (!)", true),
-            SettingSpec::range("min_durability", "Low Durability Threshold", 1.0, 100.0, 1.0, 20.0),
-            SettingSpec::range("armor_offset_x", "Horizontal Offset (X)", -200.0, 200.0, 1.0, 0.0),
-            SettingSpec::range("armor_offset_y", "Vertical Offset (Y)", -200.0, 200.0, 1.0, 0.0),
-            // AppleSkin settings
-            SettingSpec::toggle("appleskin", "Enable AppleSkin (Pack-Adaptive)", true),
+            // AppleSkin
+            SettingSpec::toggle("appleskin", "Enable AppleSkin", true),
             SettingSpec::toggle("appleskin_exhaustion", "AppleSkin: Exhaustion Bar", true),
             SettingSpec::toggle("appleskin_saturation", "AppleSkin: Saturation Outline", true),
             SettingSpec::toggle("appleskin_preview", "AppleSkin: Held Food Preview", true),
