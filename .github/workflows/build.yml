@@ -3,6 +3,12 @@ name: Build Armor HUD Mod
 on:
   workflow_dispatch:
   push:
+    paths:
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'horizon-mod.toml'
+      - '.github/workflows/build.yml'
 
 jobs:
   build:
