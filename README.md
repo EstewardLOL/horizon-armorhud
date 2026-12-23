@@ -1,3 +1,7 @@
+> **Archived — Moved to [Hud Utils](https://github.com/EstewardLOL/horizon-hud-utils)**
+>
+> This repository is no longer maintained. All features now live inside **[horizon-hud-utils](https://github.com/EstewardLOL/horizon-hud-utils)** (`hud_utils`), alongside ArmorHUD, AppleSkin, and Pick Up Notifier in one mod.
+
 # Armor HUD++
 
 An on-screen **Armor HUD** for **Horizon MC**, bundled with a toggleable **AppleSkin** food, saturation, and exhaustion overlay.
